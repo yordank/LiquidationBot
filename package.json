@@ -1,0 +1,17 @@
+{
+  "name": "liquidationbot",
+  "version": "1.0.0",
+  "description": "Liquidation-cascade ladder bot for Hyperliquid perps",
+  "scripts": {
+    "start": "node liqbot.mjs",
+    "download": "cd backtest && node download.js 12",
+    "backtest": "cd backtest && node backtest.js",
+    "backtest2": "cd backtest && node backtest2.js"
+  },
+  "dependencies": {
+    "@nktkas/hyperliquid": "^0.33.3",
+    "adm-zip": "^0.5.16",
+    "dotenv": "^18.0.10",
+    "viem": "^2.58.8"
+  }
+}
