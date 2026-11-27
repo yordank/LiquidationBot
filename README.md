@@ -27,6 +27,15 @@ npm i -g pm2
 pm2 start liqbot.mjs --name liqbot && pm2 save
 ```
 
+## Railway
+1. railway.com → **New Project → Deploy from GitHub repo** → `LiquidationBot`
+2. **Variables** (вместо `.env`): `DRY_RUN=true`, `DATA_DIR=/data`, `HTTP_TOKEN=<парола>`, по желание `TG_TOKEN`, `TG_CHAT`
+3. **Volume:** десен клик върху услугата → **Attach Volume** → mount path `/data` (иначе `trades.csv` се губи при рестарт)
+4. **Settings → Networking → Generate Domain**
+5. Статус: `https://<домейн>/?token=<парола>`, сваляне на сделките: `https://<домейн>/trades.csv?token=<парола>`
+
+Railway пуска `node liqbot.mjs` и го рестартира автоматично при срив (`railway.json`).
+
 ## Live
 - `DRY_RUN=false`
 - `PRIVATE_KEY` = ключ на **agent (API) wallet** (не главният ключ), `ACCOUNT_ADDRESS` = главният адрес

@@ -36,7 +36,10 @@ const CFG = {
   TG_TOKEN: E.TG_TOKEN, TG_CHAT: E.TG_CHAT,
 };
 const API = CFG.TESTNET ? 'https://api.hyperliquid-testnet.xyz' : 'https://api.hyperliquid.xyz';
-const STATE_FILE = 'liqbot-state.json', CSV = 'trades.csv';
+// DATA_DIR: folder for state + trades (on Railway mount a Volume, e.g. /data)
+const DATA_DIR = E.DATA_DIR || '.';
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const STATE_FILE = DATA_DIR + '/liqbot-state.json', CSV = DATA_DIR + '/trades.csv';
 
 // ---------- utils ----------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -247,6 +250,24 @@ async function manage(L) {
   save();
 }
 
+// ---------- tiny web page (Railway gives PORT) ----------
+// /            -> status (open ladders, paper PnL)
+// /trades.csv  -> download trades (needs ?token=HTTP_TOKEN if set)
+import http from 'node:http';
+if (E.PORT) {
+  http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (E.HTTP_TOKEN && u.searchParams.get('token') !== E.HTTP_TOKEN) { res.writeHead(401); return res.end('unauthorized'); }
+    if (u.pathname === '/trades.csv') {
+      res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename=trades.csv' });
+      return res.end(fs.existsSync(CSV) ? fs.readFileSync(CSV) : '');
+    }
+    const rows = fs.existsSync(CSV) ? fs.readFileSync(CSV, 'utf8').trim().split('\n').length - 1 : 0;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ mode: CFG.DRY_RUN ? 'PAPER' : 'LIVE', closedLadders: rows, paperPnl: +S.paperPnl.toFixed(2), open: Object.values(S.ladders).map(L => ({ coin: L.coin, side: L.side === 1 ? 'LONG' : 'SHORT', pos: L.pos, avg: L.avg, tp: L.tpPx, since: new Date(L.t0).toISOString() })), watching: universe.length }, null, 2));
+  }).listen(+E.PORT, () => log('status page on port', E.PORT));
+}
+
 // ---------- main loop ----------
 async function main() {
   log(`liqbot start | ${CFG.DRY_RUN ? 'PAPER' : 'LIVE'} | ${CFG.TESTNET ? 'testnet' : 'mainnet'} | trigger ${CFG.TRIGGER_PCT}%/${CFG.LOOKBACK_MIN}m levels ${CFG.LEVELS}x${CFG.STEP_PCT}% ladder $${CFG.LADDER_USD} TP ${CFG.TP_PCT}% SL ${CFG.SL_PCT}%`);
@@ -269,5 +290,6 @@ async function main() {
     await sleep(Math.max(0, CFG.POLL_MS - (Date.now() - t)));
   }
 }
-process.on('SIGINT', () => { save(); log('stopped (open live orders stay on the exchange)'); process.exit(0); });
+const stop = () => { save(); log('stopped (open live orders stay on the exchange)'); process.exit(0); };
+process.on('SIGINT', stop); process.on('SIGTERM', stop);
 main();
