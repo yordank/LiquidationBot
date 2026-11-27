@@ -49,6 +49,12 @@ npm run backtest     # основен тест + 162 комбинации пар
 npm run backtest2    # реалистични изпълнения (буфер 0.1–0.5%) и варианти
 ```
 
+## Злато (отделен тест)
+```bash
+npm run gold:download   # PAXG и XAU фючърси от Binance, 1m, 12 месеца
+npm run gold:backtest   # прагове 0.5–1.5% вместо 5%, 384 комбинации -> results_gold.txt
+```
+
 ## Файлове
 | Файл | Какво е |
 |---|---|

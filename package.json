@@ -6,7 +6,9 @@
     "start": "node liqbot.mjs",
     "download": "cd backtest && node download.js 12",
     "backtest": "cd backtest && node backtest.js",
-    "backtest2": "cd backtest && node backtest2.js"
+    "backtest2": "cd backtest && node backtest2.js",
+    "gold:download": "cd backtest && node gold_download.js 12",
+    "gold:backtest": "cd backtest && node gold_backtest.js"
   },
   "dependencies": {
     "@nktkas/hyperliquid": "^0.33.3",

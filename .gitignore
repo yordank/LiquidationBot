@@ -4,3 +4,4 @@ liqbot-state.json
 trades.csv
 backtest/data_1m/
 backtest/results*.txt
+backtest/data_gold/
