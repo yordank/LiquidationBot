@@ -1,5 +1,8 @@
 {
   "$schema": "https://railway.com/railway.schema.json",
+  "build": {
+    "watchPatterns": ["liqbot.mjs", "package.json", "railway.json"]
+  },
   "deploy": {
     "startCommand": "node liqbot.mjs",
     "restartPolicyType": "ALWAYS"
