@@ -9,7 +9,8 @@
     "backtest2": "cd backtest && node backtest2.js",
     "gold:download": "cd backtest && node gold_download.js 12",
     "gold:backtest": "cd backtest && node gold_backtest.js",
-    "backtest3": "cd backtest && node backtest3.js"
+    "backtest3": "cd backtest && node backtest3.js",
+    "backtest4": "cd backtest && node backtest4.js"
   },
   "dependencies": {
     "@nktkas/hyperliquid": "^0.33.3",
