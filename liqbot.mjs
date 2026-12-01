@@ -139,13 +139,18 @@ async function pollMarket() {
 // ladder: {coin, side(1 long/-1 short), ref, t0, levels:[{px,sz,oid,filled}], pos, avg, tpOid, tpPx, status}
 // If the data volume is empty (new volume / lost data), restore trades from the backup in the repo
 const BACKUP_CSV = new URL('./data-backup/trades.csv', import.meta.url);
-if (!fs.existsSync(CSV) && fs.existsSync(BACKUP_CSV)) { fs.copyFileSync(BACKUP_CSV, CSV); console.log('trades.csv restored from data-backup/'); }
+const csvRows = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').length - 1 : -1);
+let restored = false;
+if (csvRows(CSV) <= 0 && csvRows(BACKUP_CSV) > 0) { fs.copyFileSync(BACKUP_CSV, CSV); restored = true; console.log('trades.csv restored from data-backup/ (' + csvRows(CSV) + ' rows)'); }
+// is DATA_DIR really on a mounted volume? (otherwise data is lost on every redeploy)
+const ON_VOLUME = (() => { try { const d = fs.realpathSync(DATA_DIR); return fs.readFileSync('/proc/mounts', 'utf8').split('\n').some(l => { const m = l.split(' ')[1]; return m && m !== '/' && (d === m || d.startsWith(m + '/')); }); } catch { return null; } })();
+console.log(`DATA_DIR=${fs.realpathSync(DATA_DIR)} on volume: ${ON_VOLUME}`);
 let S = { ladders: {}, cooldown: {}, paperPnl: 0 };
 let stateLoaded = false;
 try { S = JSON.parse(fs.readFileSync(STATE_FILE)); stateLoaded = true; } catch {}
 const save = () => fs.writeFileSync(STATE_FILE, JSON.stringify(S, null, 1));
 if (!fs.existsSync(CSV)) fs.writeFileSync(CSV, 'time,coin,side,ref,levels_filled,avg,exit,reason,notional,pnl_usd,pnl_pct,oi_chg_pct\n');
-if (!stateLoaded) S.paperPnl = fs.readFileSync(CSV, 'utf8').trim().split('\n').slice(1).reduce((t, r) => t + (+r.split(',')[9] || 0), 0); // total from trades
+if (!stateLoaded || restored) S.paperPnl = fs.readFileSync(CSV, 'utf8').trim().split('\n').slice(1).reduce((t, r) => t + (+r.split(',')[9] || 0), 0); // total from trades
 
 // ---------- signal ----------
 function checkSignal(coin) {
@@ -330,7 +335,7 @@ if (E.PORT) {
     }
     const rows = fs.existsSync(CSV) ? fs.readFileSync(CSV, 'utf8').trim().split('\n').length - 1 : 0;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ mode: CFG.DRY_RUN ? 'PAPER' : 'LIVE', closedLadders: rows, paperPnl: +S.paperPnl.toFixed(2), open: Object.values(S.ladders).map(L => ({ coin: L.coin, side: L.side === 1 ? 'LONG' : 'SHORT', pos: L.pos, avg: L.avg, tp: L.tpPx, since: new Date(L.t0).toISOString() })), watching: universe.length }, null, 2));
+    res.end(JSON.stringify({ mode: CFG.DRY_RUN ? 'PAPER' : 'LIVE', closedLadders: rows, paperPnl: +S.paperPnl.toFixed(2), open: Object.values(S.ladders).map(L => ({ coin: L.coin, side: L.side === 1 ? 'LONG' : 'SHORT', pos: L.pos, avg: L.avg, tp: L.tpPx, since: new Date(L.t0).toISOString() })), watching: universe.length, dataDir: fs.realpathSync(DATA_DIR), onVolume: ON_VOLUME }, null, 2));
   }).listen(+E.PORT, () => log('status page on port', E.PORT));
 }
 
