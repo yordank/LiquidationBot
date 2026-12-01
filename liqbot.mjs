@@ -88,6 +88,14 @@ async function cancel(a, oids) {
   try { await ex.cancel({ cancels: list }); } catch (e) { log('cancel err', e.message); }
 }
 
+async function cancelAllOnCoin(coin) {
+  try {
+    const oo = await info({ type: 'openOrders', user: CFG.ACCOUNT });
+    const oids = oo.filter(o => o.coin === coin).map(o => o.oid);
+    if (oids.length) { await cancel(meta[coin].a, oids); log(coin, 'cancelled', oids.length, 'orphan orders'); }
+  } catch (e) { log('cancelAllOnCoin err', e.message); }
+}
+
 // ---------- market data ----------
 let meta = {};            // coin -> {a, szDec, maxLev}
 let universe = [];        // coins we watch
@@ -101,6 +109,18 @@ async function loadMeta() {
   if (CFG.ONLY.length) coins = coins.filter(c => CFG.ONLY.includes(c));
   universe = coins.filter(c => !CFG.EXCLUDE.includes(c)).slice(0, CFG.TOP_N);
   log(`watching ${universe.length} coins:`, universe.join(','));
+}
+async function seedHistory() { // fill price history from 1m candles after (re)start
+  const end = Date.now(), start = end - CFG.LOOKBACK_MIN * 60e3;
+  let n = 0;
+  for (const c of universe) {
+    try {
+      const cs = await info({ type: 'candleSnapshot', req: { coin: c, interval: '1m', startTime: start, endTime: end } });
+      if (Array.isArray(cs) && cs.length) { hist[c] = cs.map(k => ({ t: k.t, px: +k.c, oi: null })); n++; }
+    } catch (e) { log('seed err', c, e.message); }
+    await sleep(150);
+  }
+  log(`history seeded for ${n}/${universe.length} coins`);
 }
 async function pollMarket() {
   const [m, ctx] = await info({ type: 'metaAndAssetCtxs' });
@@ -129,7 +149,8 @@ function checkSignal(coin) {
   const px = h.at(-1).px;
   let hi = -Infinity, lo = Infinity;
   for (const x of h) { if (x.px > hi) hi = x.px; if (x.px < lo) lo = x.px; }
-  const oiChg = (h.at(-1).oi / h[0].oi - 1) * 100;
+  const oi0 = h.find(x => x.oi)?.oi; // seeded candles have no OI
+  const oiChg = oi0 ? (h.at(-1).oi / oi0 - 1) * 100 : 0;
   const T = CFG.TRIGGER_PCT / 100;
   const oiOk = CFG.OI_DROP_MIN <= 0 || oiChg <= -CFG.OI_DROP_MIN;
   if (px <= hi * (1 - T) && oiOk) return { side: 1, ref: hi, px, oiChg };
@@ -161,7 +182,15 @@ async function openLadder(coin, sig) {
   if (!CFG.DRY_RUN) {
     const { a } = meta[coin];
     try { await ex.updateLeverage({ asset: a, isCross: false, leverage: Math.min(CFG.LEVERAGE, meta[coin].maxLev) }); } catch (e) { log('lev err', e.message); }
-    const oids = await placeOrders(levels.map(l => ({ a, b: sig.side === 1, p: fmt(l.px), s: fmt(l.sz), r: false, t: { limit: { tif: 'Gtc' } } })));
+    let oids;
+    try {
+      oids = await placeOrders(levels.map(l => ({ a, b: sig.side === 1, p: fmt(l.px), s: fmt(l.sz), r: false, t: { limit: { tif: 'Gtc' } } })));
+    } catch (e) {
+      say(`⚠️ ${coin} ladder order failed: ${e.message} — cancelling any orders left on ${coin}`);
+      await cancelAllOnCoin(coin);
+      S.cooldown[coin] = Date.now() + CFG.COOLDOWN_MIN * 60e3; save();
+      return;
+    }
     oids.forEach((o, i) => (levels[i].oid = o));
   }
   S.ladders[coin] = L; save();
@@ -174,29 +203,59 @@ async function syncLive(L) { // read real position for coin
   return { pos: p ? Math.abs(+p.szi) : 0, avg: p ? +p.entryPx : 0 };
 }
 
-async function placeTP(L) {
+// TP = reduce-only limit; SL = reduce-only stop-market trigger ON THE EXCHANGE
+// (protects the position even if the bot is down). Re-placed when size/avg changes.
+async function placeExits(L) {
   const { a, szDec } = meta[L.coin];
   const tpPx = roundPx(L.avg * (1 + L.side * CFG.TP_PCT / 100), szDec);
-  if (L.tpPx === tpPx && L.tpSz === L.pos) return;
+  const slPx = roundPx(L.avg * (1 - L.side * CFG.SL_PCT / 100), szDec);
+  if (L.tpPx === tpPx && L.tpSz === L.pos && L.slPx === slPx && L.slSz === L.pos) return;
   if (!CFG.DRY_RUN) {
-    if (L.tpOid) await cancel(a, [L.tpOid]);
-    const [oid] = await placeOrders([{ a, b: L.side !== 1, p: fmt(tpPx), s: fmt(roundSz(L.pos, szDec)), r: true, t: { limit: { tif: 'Gtc' } } }]);
-    L.tpOid = oid;
-  }
+    const sz = fmt(roundSz(L.pos, szDec));
+    if (L.slPx !== slPx || L.slSz !== L.pos) {
+      // place the new SL first, then cancel the old one -> never without a stop
+      const worst = roundPx(slPx * (1 - L.side * 0.1), szDec); // market trigger, max 10% slippage
+      let slOid = null;
+      try { [slOid] = await placeOrders([{ a, b: L.side !== 1, p: fmt(worst), s: sz, r: true, t: { trigger: { isMarket: true, triggerPx: fmt(slPx), tpsl: 'sl' } } }]); }
+      catch (e) { log('SL order err', e.message); }
+      if (slOid) {
+        if (L.slOid) await cancel(a, [L.slOid]);
+        L.slOid = slOid; L.slPx = slPx; L.slSz = L.pos; L.slWarned = false;
+      } else if (!L.slWarned) { say(`⚠️ ${L.coin} exchange STOP not placed — retrying`); L.slWarned = true; }
+    }
+    if (L.tpPx !== tpPx || L.tpSz !== L.pos) {
+      if (L.tpOid) await cancel(a, [L.tpOid]);
+      let oid = null;
+      try { [oid] = await placeOrders([{ a, b: L.side !== 1, p: fmt(tpPx), s: sz, r: true, t: { limit: { tif: 'Gtc' } } }]); }
+      catch (e) { log('TP order err', e.message); }
+      L.tpOid = oid;
+      if (!oid) return; // retry next loop
+    }
+  } else { L.slPx = slPx; L.slSz = L.pos; }
   L.tpPx = tpPx; L.tpSz = L.pos;
 }
 
-async function closeLadder(L, reason, exitPx) {
+async function closeLadder(L, reason, exitPx, alreadyFlat = false) {
   const { a, szDec } = meta[L.coin];
   if (!CFG.DRY_RUN) {
-    await cancel(a, [...L.levels.filter(l => !l.filled).map(l => l.oid), L.tpOid]);
-    if (reason !== 'TP') {
-      const { pos } = await syncLive(L);
-      if (pos > 0) {
-        const px = roundPx(marks[L.coin] * (1 - L.side * CFG.SLIPPAGE), szDec);
-        await placeOrders([{ a, b: L.side !== 1, p: fmt(px), s: fmt(roundSz(pos, szDec)), r: true, t: { limit: { tif: 'Ioc' } } }]);
+    await cancel(a, [...L.levels.map(l => l.oid), L.tpOid]); // all levels (a filled one just errors harmlessly)
+    L.levels.forEach(l => (l.oid = null)); L.tpOid = null;
+    if (!alreadyFlat) {
+      // close with IOC and CHECK it is really flat; widen slippage on each retry
+      let { pos } = await syncLive(L);
+      for (let i = 0; i < 3 && pos > 0; i++) {
+        const px = roundPx(marks[L.coin] * (1 - L.side * CFG.SLIPPAGE * (i + 1)), szDec);
+        try { await placeOrders([{ a, b: L.side !== 1, p: fmt(px), s: fmt(roundSz(pos, szDec)), r: true, t: { limit: { tif: 'Ioc' } } }]); }
+        catch (e) { log('close err', e.message); }
+        await sleep(1500);
+        ({ pos } = await syncLive(L));
+      }
+      if (pos > 0) { // still open: keep ladder + exchange SL, try again next loop
+        if (!L.closeWarned) { say(`⚠️ ${L.coin} ${reason} close FAILED — position still open (${pos}), exchange stop kept, retrying`); L.closeWarned = true; }
+        L.pos = pos; save(); return;
       }
     }
+    await cancel(a, [L.slOid]); // flat now -> remove the exchange stop
   }
   const notional = L.pos * L.avg;
   let pnl = 0, pct = 0;
@@ -227,17 +286,19 @@ async function manage(L) {
   } else {
     const { pos, avg } = await syncLive(L);
     if (pos > L.pos + 1e-12) { // new fills
-      L.levels.forEach(l => { if (!l.filled && (L.side === 1 ? px <= l.px * 1.001 : px >= l.px * 0.999)) l.filled = true; });
+      let cum = 0; // levels fill in order -> count them from the real position size
+      L.levels.forEach(l => { cum += l.sz; if (cum <= pos * 1.02 + 1e-12) l.filled = true; });
       L.pos = pos; L.avg = avg; log(L.coin, 'live position', pos, '@', avg);
-    } else if (L.pos > 0 && pos < 1e-12) { // TP hit (or external close)
-      return closeLadder(L, 'TP', L.tpPx);
+    } else if (L.pos > 0 && pos < 1e-12) { // closed on exchange: TP, exchange SL, or manual
+      const hitSL = L.side === 1 ? px < L.avg : px > L.avg;
+      return closeLadder(L, hitSL ? 'SL' : 'TP', hitSL ? (L.slPx ?? px) : L.tpPx, true);
     } else { L.pos = pos; if (pos) L.avg = avg; }
   }
   // 2) exits
   if (L.pos > 0) {
-    await placeTP(L);
+    await placeExits(L);
     if (CFG.DRY_RUN && (L.side === 1 ? px >= L.tpPx * (1 + CFG.PAPER_FILL_BUF) : px <= L.tpPx * (1 - CFG.PAPER_FILL_BUF))) return closeLadder(L, 'TP', L.tpPx);
-    const sl = L.avg * (1 - L.side * CFG.SL_PCT / 100);
+    const sl = L.avg * (1 - L.side * (CFG.SL_PCT + (CFG.DRY_RUN ? 0 : 1)) / 100); // live: backup behind exchange stop
     if (L.side === 1 ? px <= sl : px >= sl) return closeLadder(L, 'SL', px);
   }
   if (now - L.t0 > CFG.MAX_HOLD_MIN * 60e3) return closeLadder(L, 'TIME', px);
@@ -273,6 +334,7 @@ async function main() {
   log(`liqbot start | ${CFG.DRY_RUN ? 'PAPER' : 'LIVE'} | ${CFG.TESTNET ? 'testnet' : 'mainnet'} | trigger ${CFG.TRIGGER_PCT}%/${CFG.LOOKBACK_MIN}m levels ${CFG.LEVELS}x${CFG.STEP_PCT}% ladder $${CFG.LADDER_USD} TP ${CFG.TP_PCT}% SL ${CFG.SL_PCT}%`);
   await initExchange();
   await loadMeta();
+  await seedHistory();
   let lastMeta = Date.now();
   for (;;) {
     const t = Date.now();
