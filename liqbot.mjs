@@ -138,7 +138,7 @@ async function pollMarket() {
 // ---------- state ----------
 // ladder: {coin, side(1 long/-1 short), ref, t0, levels:[{px,sz,oid,filled}], pos, avg, tpOid, tpPx, status}
 // If the data volume is empty (new volume / lost data), restore trades from the backup in the repo
-const BACKUP_CSV = new URL('./data-backup/trades.csv', import.meta.url);
+const BACKUP_CSV = [new URL('./data-backup/trades.csv', import.meta.url).pathname, process.cwd() + '/data-backup/trades.csv'].find(f => fs.existsSync(f)) || 'data-backup/trades.csv';
 const csvRows = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').length - 1 : -1);
 let restored = false;
 if (csvRows(CSV) <= 0 && csvRows(BACKUP_CSV) > 0) { fs.copyFileSync(BACKUP_CSV, CSV); restored = true; console.log('trades.csv restored from data-backup/ (' + csvRows(CSV) + ' rows)'); }
@@ -335,7 +335,7 @@ if (E.PORT) {
     }
     const rows = fs.existsSync(CSV) ? fs.readFileSync(CSV, 'utf8').trim().split('\n').length - 1 : 0;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ mode: CFG.DRY_RUN ? 'PAPER' : 'LIVE', closedLadders: rows, paperPnl: +S.paperPnl.toFixed(2), open: Object.values(S.ladders).map(L => ({ coin: L.coin, side: L.side === 1 ? 'LONG' : 'SHORT', pos: L.pos, avg: L.avg, tp: L.tpPx, since: new Date(L.t0).toISOString() })), watching: universe.length, dataDir: fs.realpathSync(DATA_DIR), onVolume: ON_VOLUME }, null, 2));
+    res.end(JSON.stringify({ mode: CFG.DRY_RUN ? 'PAPER' : 'LIVE', closedLadders: rows, paperPnl: +S.paperPnl.toFixed(2), open: Object.values(S.ladders).map(L => ({ coin: L.coin, side: L.side === 1 ? 'LONG' : 'SHORT', pos: L.pos, avg: L.avg, tp: L.tpPx, since: new Date(L.t0).toISOString() })), watching: universe.length, dataDir: fs.realpathSync(DATA_DIR), onVolume: ON_VOLUME, backupRows: csvRows(BACKUP_CSV), restored, mounts: (() => { try { return fs.readFileSync('/proc/mounts', 'utf8').split('\n').map(l => l.split(' ')[1]).filter(m => m && !/^\/(proc|sys|dev)/.test(m)); } catch { return []; } })() }, null, 2));
   }).listen(+E.PORT, () => log('status page on port', E.PORT));
 }
 
