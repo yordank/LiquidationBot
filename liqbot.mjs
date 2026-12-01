@@ -137,10 +137,15 @@ async function pollMarket() {
 
 // ---------- state ----------
 // ladder: {coin, side(1 long/-1 short), ref, t0, levels:[{px,sz,oid,filled}], pos, avg, tpOid, tpPx, status}
+// If the data volume is empty (new volume / lost data), restore trades from the backup in the repo
+const BACKUP_CSV = new URL('./data-backup/trades.csv', import.meta.url);
+if (!fs.existsSync(CSV) && fs.existsSync(BACKUP_CSV)) { fs.copyFileSync(BACKUP_CSV, CSV); console.log('trades.csv restored from data-backup/'); }
 let S = { ladders: {}, cooldown: {}, paperPnl: 0 };
-try { S = JSON.parse(fs.readFileSync(STATE_FILE)); } catch {}
+let stateLoaded = false;
+try { S = JSON.parse(fs.readFileSync(STATE_FILE)); stateLoaded = true; } catch {}
 const save = () => fs.writeFileSync(STATE_FILE, JSON.stringify(S, null, 1));
 if (!fs.existsSync(CSV)) fs.writeFileSync(CSV, 'time,coin,side,ref,levels_filled,avg,exit,reason,notional,pnl_usd,pnl_pct,oi_chg_pct\n');
+if (!stateLoaded) S.paperPnl = fs.readFileSync(CSV, 'utf8').trim().split('\n').slice(1).reduce((t, r) => t + (+r.split(',')[9] || 0), 0); // total from trades
 
 // ---------- signal ----------
 function checkSignal(coin) {
